@@ -106,21 +106,28 @@ async def tick() -> None:
     async with _tick_lock:
         found, new_events = await asyncio.to_thread(_scan)
         known = {x["id"] for x in agents}
+        everyone = known | {x["id"] for x in found} | set(state.get()["created"])
         agents = found
         for a in found:  # same process, new session id (e.g. after /clear): carry the name over and tell the UI
             pid = a.get("pid")
             if not pid:
                 continue
             old = pid_session.get(pid)
+            sess = a.get("tmuxSession") or ""
+            new_id = a["id"] not in known  # brand-new id in the same process = /clear (a /resume target is known)
+            if not old and sess.startswith("dash-") and not a["id"].startswith(sess[5:]):
+                # The dashboard launched this tmux session for another id and the CLI came up on a new one
+                # (e.g. the first message typed was /clear): same conversation, so one card.
+                old = next((x for x in everyone if x.startswith(sess[5:]) and x != a["id"]), None)
+                new_id = True
             if old and old != a["id"]:
                 names = state.get()["names"]
                 if old in names and a["id"] not in names:
                     names[a["id"]] = names[old]
-                if a["id"] not in known:  # brand-new id in the same process = /clear (a /resume target is already known)
+                sup = state.get().setdefault("superseded", [])
+                if new_id and old not in sup:
                     names.pop(old, None)
-                    sup = state.get().setdefault("superseded", [])
-                    if old not in sup:
-                        sup.append(old)  # hide the pre-/clear card: same conversation
+                    sup.append(old)  # hide the pre-/clear card: same conversation
                     state.save()
                 emit("fork", **{"from": old, "to": a["id"]})
             pid_session[pid] = a["id"]
@@ -229,14 +236,17 @@ async def events(request: Request):
 
 
 @app.get(f"/api/agents/{{sid}}/messages")
-async def messages(sid: str, limit: int = 300):
-    limit = max(1, min(limit, 2000))
+async def messages(sid: str, limit: int | None = None, before: int | None = None):
+    """Chat history, newest window first. `start` is the cursor: pass it back as `before` to load older history
+    until start == 0 (the very first message). `limit` (optional) keeps only the newest N events of the window."""
     a = _agent(sid)
     path = a["file"] if a else discovery.transcript_path(sid)
     if not path:
-        return {"events": []}
-    evs, _ = await asyncio.to_thread(transcript.read_tail, path)
-    return {"events": evs[-limit:]}
+        return {"events": [], "start": 0}
+    evs, start, _ = await asyncio.to_thread(transcript.read_window, path, before)
+    if limit:
+        evs = evs[-max(1, min(limit, 2000)):]
+    return {"events": evs, "start": start}
 
 
 @app.get(f"/api/agents/{{sid}}/artifacts")
@@ -265,6 +275,9 @@ async def send(sid: str, body: SendBody):
         return err("Unknown attachment")
     if not body.text.strip() and not imgs:
         return err("Empty prompt")
+    if sid in control.launching and a["control"] != "readonly":
+        control.pending.setdefault(sid, []).append((body.text, imgs))  # typed in order as soon as the CLI is ready
+        return {"via": "queued"}
     if control.is_running(sid) or sid in control.starting:
         return err("This agent is still busy", 409)
     if a["control"] == "readonly":

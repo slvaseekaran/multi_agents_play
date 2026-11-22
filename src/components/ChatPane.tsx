@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import type { Agent, ArtifactItem, ChatEvent, LiveMsg } from '../types';
 import { LABEL, MODE, ago, canDelete, resolveName, sessInfo } from '../util';
 import { Markdown } from './Markdown';
 import { fold, type Item } from '../chatItems';
+import { useSerial } from '../serial';
 import { AttachBar, useAttachments } from '../attachments';
 import { fmtTokens } from './UsagePanel';
 import { PermissionPanel, ScreenView, TerminalKeys } from './Permissions';
@@ -21,11 +22,20 @@ export function ChatPane({ agent, agents, subscribe, onClose, onRename, onDelete
   const [text, setText] = useState('');
   const [tab, setTab] = useState<'chat' | 'terminal'>('chat');
   const att = useAttachments();
+  const serial = useSerial();
+  const area = useRef<HTMLTextAreaElement>(null);
   const seen = useRef(new Set<string>());
   const toolNames = useRef(new Map<string, string>());
   const log = useRef<HTMLDivElement>(null);
   const artTimer = useRef<number>(0);
   const id = agent.id;
+  // history paging: `cursor` is the byte offset of the oldest loaded message (0 = the very first message)
+  const all = useRef<ChatEvent[]>([]);
+  const cursor = useRef(0);
+  const loadingOlder = useRef(false);
+  const anchor = useRef<number | null>(null); // distance from the bottom to keep while older history is prepended
+  const stick = useRef(true);                 // follow new messages only while the user is at the bottom
+  const [atStart, setAtStart] = useState(false);
 
   const loadArts = useCallback(async () => {
     const { data } = await api<{ items: ArtifactItem[] }>(`/api/agents/${id}/artifacts`);
@@ -41,14 +51,20 @@ export function ChatPane({ agent, agents, subscribe, onClose, onRename, onDelete
       if (e.role === 'tool' && e.toolId && e.name) toolNames.current.set(e.toolId, e.name);
       if (e.role === 'result' && !e.error && ['Write', 'Artifact'].includes(toolNames.current.get(e.forId ?? '') ?? '')) touched = true;
     }
+    all.current = [...all.current, ...fresh];
     setItems((cur) => fresh.reduce(fold, cur));
     if (touched) { clearTimeout(artTimer.current); artTimer.current = window.setTimeout(loadArts, 600); }
   }, [loadArts]);
 
   useEffect(() => {
     seen.current = new Set(); toolNames.current = new Map(); setItems([]); setArts([]);
+    all.current = []; cursor.current = 0; loadingOlder.current = false; anchor.current = null; stick.current = true; setAtStart(false);
     let live = true;
-    api<{ events: ChatEvent[] }>(`/api/agents/${id}/messages`).then(({ data }) => { if (live) addEvents(data.events ?? []); });
+    api<{ events: ChatEvent[]; start: number }>(`/api/agents/${id}/messages`).then(({ data }) => {
+      if (!live) return;
+      cursor.current = data.start ?? 0; setAtStart((data.start ?? 0) === 0);
+      addEvents(data.events ?? []);
+    });
     loadArts();
     const off = subscribe((m) => {
       if (m.type === 'messages' && m.id === id) addEvents(m.events);
@@ -58,24 +74,61 @@ export function ChatPane({ agent, agents, subscribe, onClose, onRename, onDelete
     return () => { live = false; off(); clearTimeout(artTimer.current); };
   }, [id, subscribe, addEvents, loadArts, onFork]);
 
-  useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [items]);
+  /** Load the next older page of history (called when scrolled to the top). */
+  const loadOlder = useCallback(async () => {
+    if (loadingOlder.current || cursor.current <= 0) return;
+    loadingOlder.current = true;
+    const forId = id;
+    const { data } = await api<{ events: ChatEvent[]; start: number }>(`/api/agents/${id}/messages?before=${cursor.current}`);
+    if (forId !== id) return;
+    const el = log.current;
+    const older = (data.events ?? []).filter((e) => !seen.current.has(e.id));
+    for (const e of older) {
+      seen.current.add(e.id);
+      if (e.role === 'tool' && e.toolId && e.name) toolNames.current.set(e.toolId, e.name);
+    }
+    cursor.current = data.start ?? 0;
+    setAtStart(cursor.current === 0);
+    if (older.length && el) {
+      anchor.current = el.scrollHeight - el.scrollTop;
+      all.current = [...older, ...all.current];
+      // refold everything so a tool call and its result stay together across the page boundary
+      setItems((cur) => [...all.current.reduce(fold, [] as Item[]), ...cur.filter((i) => i.k === 'note')]);
+    }
+    loadingOlder.current = false;
+    if (!older.length && cursor.current > 0) void loadOlder(); // an empty page in the middle: keep going
+  }, [id]);
+
+  useLayoutEffect(() => {
+    const el = log.current;
+    if (!el) return;
+    if (anchor.current !== null) { el.scrollTop = el.scrollHeight - anchor.current; anchor.current = null; }
+    else if (stick.current) el.scrollTop = el.scrollHeight;
+    // the loaded page does not fill the view yet: there is nothing to scroll, so fetch more
+    if (el.scrollHeight <= el.clientHeight + 40 && cursor.current > 0) void loadOlder();
+  }, [items, tab, loadOlder]);
 
   const note = (t: string, error = false) => setItems((c) => [...c, { k: 'note', id: crypto.randomUUID(), text: t, error }]);
 
-  async function send() {
+  /** Like the CLI: the box clears at once, so you can type the next message while earlier ones are still being delivered. */
+  function send() {
     const t = text.trim();
     if ((!t && !att.names.length) || att.busy) return;
     const images = att.names;
-    let r = await api(`/api/agents/${id}/send`, { text: t, fork: false, images });
-    if (r.data.needsFork) {
-      // Never silently replace or write into a session that is open in a terminal: ask first.
-      const ok = await confirmFork('fork session?', `${r.data.error}\n\nFork a copy of this conversation and send there? The original session stays untouched.\n(Or cancel and use "move here" to continue the same session in the dashboard.)`, 'fork and send');
-      if (!ok) return;
-      r = await api(`/api/agents/${id}/send`, { text: t, fork: true, images });
-    }
-    if (!r.ok) return note(r.data.error ?? 'Send failed', true);
+    stick.current = true;
     setText(''); att.clear();
-    if (r.data.via === 'tmux-start') note('opening the real Claude session; your message is typed in as soon as it is ready…');
+    if (area.current) area.current.style.height = 'auto';
+    serial(async () => {
+      let r = await api(`/api/agents/${id}/send`, { text: t, fork: false, images });
+      if (r.data.needsFork) {
+        const ok = await confirmFork('fork session?', `${r.data.error}\n\nFork a copy of this conversation and send there? The original session stays untouched.`, 'fork and send');
+        if (!ok) { setText((c) => c || t); return; }
+        r = await api(`/api/agents/${id}/send`, { text: t, fork: true, images });
+      }
+      if (!r.ok) { note(r.data.error ?? 'Send failed', true); setText((c) => c || t); return; }
+      if (r.data.via === 'tmux-start') note('opening the real Claude session; your messages are typed in, in order, as soon as it is ready…');
+      else if (r.data.via === 'queued') note('queued: will be sent when the session is ready');
+    });
   }
 
   return (
@@ -120,7 +173,12 @@ export function ChatPane({ agent, agents, subscribe, onClose, onRename, onDelete
             }}>move here</button>
           )}
         </div>
-        {tab === 'terminal' ? <><ScreenView agent={agent} /><TerminalKeys agent={agent} always /></> : <div className="log" ref={log}>
+        {tab === 'terminal' ? <><ScreenView agent={agent} /><TerminalKeys agent={agent} always /></> : <div className="log" ref={log} onScroll={(e) => {
+          const el = e.currentTarget;
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          if (el.scrollTop < 120) void loadOlder();
+        }}>
+          <div className="note">{atStart ? '— start of conversation —' : 'scroll up to load earlier messages…'}</div>
           {items.map((it) => {
             if (it.k === 'note') return <div key={it.id} className={`note ${it.error ? 'error' : ''}`}>{it.text}</div>;
             const e = it.e;
@@ -146,11 +204,11 @@ export function ChatPane({ agent, agents, subscribe, onClose, onRename, onDelete
         <PermissionPanel agent={agent} />
         {tab === 'chat' && <TerminalKeys agent={agent} />}
         <AttachBar att={att} />
-        <form className="form" onSubmit={(ev) => { ev.preventDefault(); void send(); }} onDrop={att.onDrop} onDragOver={att.onDragOver}>
+        <form className="form" onSubmit={(ev) => { ev.preventDefault(); send(); }} onDrop={att.onDrop} onDragOver={att.onDragOver}>
           <span className="prompt">$</span>
-          <textarea rows={1} value={text} onPaste={att.onPaste} placeholder="message or /command, sent exactly like in the terminal" autoFocus
+          <textarea ref={area} rows={1} value={text} onPaste={att.onPaste} placeholder="message or /command, sent exactly like in the terminal" autoFocus
             onChange={(e) => { setText(e.target.value); e.target.style.height = 'auto'; e.target.style.height = `${e.target.scrollHeight}px`; }}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
           {(agent.managedRun || (agent.control === 'tmux' && agent.status === 'working')) && <button type="button" className="ghost" title="Interrupt (Esc)" onClick={() => api(`/api/agents/${id}/stop`, {})}>stop</button>}
           <button type="submit" disabled={agent.managedRun || agent.control === 'readonly'}>send</button>
         </form>

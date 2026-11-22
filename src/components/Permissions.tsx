@@ -102,7 +102,7 @@ export function ScreenView({ agent }: { agent: Agent }) {
   const box = useRef<HTMLPreElement>(null);
   useEffect(() => { box.current?.scrollTo({ top: box.current.scrollHeight }); }, [text]);
   if (agent.control !== 'tmux') {
-    return <div className="screen empty-screen">No live terminal. {agent.control === 'managed' ? 'Press start to open this session in the real CLI.' : ''}</div>;
+    return <div className="screen empty-screen">Not running in a terminal yet. {agent.control === 'managed' ? 'Send a message in chat (or press start) to open this session in the real CLI.' : ''}</div>;
   }
   return <pre className="screen" ref={box}>{text || '…'}</pre>;
 }

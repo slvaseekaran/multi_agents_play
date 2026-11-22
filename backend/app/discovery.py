@@ -189,7 +189,7 @@ def discover() -> list[dict]:
             "id": reg["sessionId"], "name": reg.get("name") or reg["sessionId"][:8], "title": meta["title"],
             "cwd": reg.get("cwd") or meta["cwd"], "status": STATUS.get(reg.get("status"), "working"),
             "waitingFor": reg.get("waitingFor") or "", "pid": reg["pid"], "tty": _tty(reg["pid"]), "tmuxPane": pane,
-            "control": "tmux" if pane else "fork", "last": meta["last"], "model": meta.get("model", ""), "context": meta.get("context", 0),
+            "tmuxSession": _panes["sess"].get(pane, ""), "control": "tmux" if pane else "fork", "last": meta["last"], "model": meta.get("model", ""), "context": meta.get("context", 0),
             "lastActivity": st.st_mtime * 1000 if st else reg.get("updatedAt"), "file": path,
         })
     # One session must be ONE card even if several `claude` processes have it open (e.g. a dashboard tmux session
@@ -214,7 +214,7 @@ def discover() -> list[dict]:
     # Dashboard-created agents always show, even before their first transcript line exists.
     have = {a["id"] for a in agents}
     for sid, c in created.items():
-        if sid in have:
+        if sid in have or sid in hidden:
             continue
         path = transcript_path(sid)
         st = _stat(path) if path else None

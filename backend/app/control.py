@@ -10,6 +10,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -30,7 +31,10 @@ class Run:
 
 
 runs: dict[str, Run] = {}
-starting: set[str] = set()  # sessions being launched in tmux
+starting: set[str] = set()  # sessions being launched in tmux (or reserved for a headless turn)
+launching: set[str] = set()  # subset of `starting`: tmux launches, which accept queued messages
+pending: dict[str, list[tuple[str, list]]] = {}  # messages sent while a session is still launching, in order
+_tmux_lock = threading.Lock()  # one typist at a time: the paste buffer is shared and keystrokes must not interleave
 _tasks: set = set()  # strong refs so background tasks are not garbage-collected
 
 
@@ -62,7 +66,11 @@ def send_tmux(target: str, text: str, images: tuple | list = ()) -> None:
     """Type a prompt into the real Claude Code TUI. Single lines are typed key by key, so slash commands
     (/clear, /compact, /model ...) behave exactly as in a terminal; multi-line text uses bracketed paste.
     Images are pasted by path, which the CLI turns into a real attachment ([Image #1]), as when you paste one."""
-    text = _clean(text)
+    with _tmux_lock:
+        _send_tmux(target, _clean(text), images)
+
+
+def _send_tmux(target: str, text: str, images: tuple | list) -> None:
     for path in images:
         _paste(target, str(path))
         time.sleep(0.5)
@@ -111,6 +119,7 @@ async def launch(agent: dict, text: str | None, create: bool, images: tuple | li
         return (f"This session is already open in another process (pid {reg['pid']}). Two copies would garble its history: "
                 "close that one, or use 'move here' to continue it in the dashboard.")
     starting.add(sid)
+    launching.add(sid)
     try:
         name = await asyncio.to_thread(start_tmux, sid, agent.get("cwd"), create)
         deadline = time.time() + 90
@@ -127,10 +136,15 @@ async def launch(agent: dict, text: str | None, create: bool, images: tuple | li
                     "open the Terminal tab and answer it, then send your message again.")
         if text or images:
             await asyncio.to_thread(send_tmux, name, text or "", images)
+        while pending.get(sid):  # messages that arrived while it was starting, in the order they were sent
+            t, im = pending[sid].pop(0)
+            await asyncio.to_thread(send_tmux, name, t, im)
         return ""
     except subprocess.CalledProcessError as e:
         return f"Could not start the session in tmux: {e}"
-    finally:
+    finally:  # no await between the last emptiness check above and here, so nothing can be queued and lost
+        launching.discard(sid)
+        pending.pop(sid, None)
         starting.discard(sid)
 
 

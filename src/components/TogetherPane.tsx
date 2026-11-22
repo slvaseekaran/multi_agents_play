@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { api } from '../api';
 import { fold, type Item } from '../chatItems';
 import { AttachBar, useAttachments } from '../attachments';
+import { useSerial } from '../serial';
 import type { Agent, ChatEvent, LiveMsg, Team } from '../types';
 import { LABEL, resolveName, tagColor } from '../util';
 import { Markdown } from './Markdown';
@@ -120,6 +121,8 @@ function Column({ agent, agents, subscribe, setHead, reading, onOpen }: {
   const id = agent.id;
   const [items, setItems] = useState<Item[]>([]);
   const [text, setText] = useState('');
+  const serial = useSerial();
+  const area = useRef<HTMLTextAreaElement>(null);
   const seen = useRef(new Set<string>());
   const log = useRef<HTMLDivElement>(null);
   const color = tagColor(id);
@@ -145,14 +148,19 @@ function Column({ agent, agents, subscribe, setHead, reading, onOpen }: {
   useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [items]);
 
   const note = (t: string, error = false) => setItems((c) => [...c, { k: 'note', id: crypto.randomUUID(), text: t, error }]);
-  async function send() {
+  function send() {
     const t = text.trim();
     if ((!t && !att.names.length) || att.busy) return;
-    const r = await api(`/api/agents/${id}/send`, { text: t, fork: false, images: att.names });
-    if (r.data.needsFork) return note('This session is open in a plain terminal. Open it in the chat view to move it here or fork it.', true);
-    if (!r.ok) return note(r.data.error ?? 'Send failed', true);
+    const images = att.names;
     setText(''); att.clear();
-    if (r.data.via === 'tmux-start') note('opening the real Claude session; your message is typed in when it is ready…');
+    if (area.current) area.current.style.height = 'auto';
+    serial(async () => {
+      const r = await api(`/api/agents/${id}/send`, { text: t, fork: false, images });
+      if (r.data.needsFork) { note('This session is open in a plain terminal. Open it in the chat view to move it here or fork it.', true); setText((c) => c || t); return; }
+      if (!r.ok) { note(r.data.error ?? 'Send failed', true); setText((c) => c || t); return; }
+      if (r.data.via === 'tmux-start') note('opening the real Claude session; your messages are typed in, in order, when it is ready…');
+      else if (r.data.via === 'queued') note('queued: will be sent when the session is ready');
+    });
   }
 
   return (
@@ -189,11 +197,11 @@ function Column({ agent, agents, subscribe, setHead, reading, onOpen }: {
       <PermissionPanel agent={agent} />
       <TerminalKeys agent={agent} />
       <AttachBar att={att} />
-      <form className="form" onSubmit={(ev) => { ev.preventDefault(); void send(); }} onDrop={att.onDrop} onDragOver={att.onDragOver}>
+      <form className="form" onSubmit={(ev) => { ev.preventDefault(); send(); }} onDrop={att.onDrop} onDragOver={att.onDragOver}>
         <span className="prompt">$</span>
-        <textarea rows={1} value={text} placeholder={`message ${agent.name}`} onPaste={att.onPaste}
+        <textarea ref={area} rows={1} value={text} placeholder={`message ${agent.name}`} onPaste={att.onPaste}
           onChange={(e) => { setText(e.target.value); e.target.style.height = 'auto'; e.target.style.height = `${e.target.scrollHeight}px`; }}
-          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
         <button type="submit" disabled={agent.control === 'readonly'}>send</button>
       </form>
     </div>

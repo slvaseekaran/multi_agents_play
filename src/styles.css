@@ -75,6 +75,17 @@ main{flex:1;min-height:0;display:flex;gap:12px}
 .msg.assistant{border-left:2px solid var(--g-faint);padding-left:12px;margin-left:2px}
 .msg pre{margin:6px 0;padding:9px;background:rgba(0,0,0,.55);border:1px solid var(--edge);border-radius:6px;overflow:auto}
 .msg code{font-family:var(--mono);color:var(--g)}.msg pre code{color:var(--text)}
+.msg strong{color:#fff;font-weight:700}.msg em{color:var(--dim)}.msg del{opacity:.6}
+.msg a{color:var(--g);text-decoration:underline}
+.md-h{font-weight:700;color:var(--g);margin:10px 0 4px}.md-h1{font-size:1.15em;text-transform:uppercase;letter-spacing:.04em}.md-h2{font-size:1.05em}.md-h3{color:var(--text)}
+.md-hr{border:0;border-top:1px solid var(--edge);margin:8px 0}
+.md-quote{margin:6px 0;padding:2px 0 2px 12px;border-left:2px solid var(--g-faint);color:var(--dim)}
+.md-list{margin:4px 0}.md-li{display:flex;gap:8px}.md-mark{color:var(--g-dim);flex:none;min-width:1.2em;text-align:right}
+.md-table-wrap{margin:8px 0;overflow-x:auto}
+.md-table{border-collapse:collapse;font-family:var(--mono);font-size:.95em}
+.md-table th,.md-table td{border:1px solid var(--g-faint);padding:3px 10px;vertical-align:top;overflow-wrap:anywhere}
+.md-table th{color:var(--g);font-weight:700;background:rgba(0,255,65,.06);white-space:nowrap}
+.md-table td{color:var(--text)}
 .tool{font-size:12px;color:var(--dim);padding-left:18px;overflow-wrap:anywhere}
 .tool::before{content:"⏺ ";color:var(--g-dim)}.tool b{color:var(--text);font-weight:700}.tool.err::before{color:var(--red)}
 .tool .res{display:block;color:var(--faint);white-space:pre-wrap;max-height:3em;overflow:hidden;padding-left:14px}

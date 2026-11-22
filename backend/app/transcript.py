@@ -103,14 +103,24 @@ def _read(path: str | Path, start: int, end: int) -> bytes:
         return f.read(end - start)
 
 
+def read_window(path, end: int | None = None, max_bytes: int = 1_500_000) -> tuple[list[dict], int, int]:
+    """Events in the byte window ending at `end` (default: end of file), starting on a line boundary.
+    Returns (events, start offset, file size). Page backwards by passing the previous start as `end`; start == 0
+    means the first message has been reached."""
+    size = os.path.getsize(path)
+    end = size if end is None else max(0, min(end, size))
+    start = max(0, end - max_bytes)
+    data = _read(path, start, end)
+    if start > 0:
+        cut = data.find(b"\n") + 1
+        start, data = start + cut, data[cut:]
+    return parse_lines(data.decode("utf-8", "replace")), start, size
+
+
 def read_tail(path, max_bytes: int = 1_500_000) -> tuple[list[dict], int]:
     """Last `max_bytes` of the file, starting on a line boundary. Returns (events, file size)."""
-    size = os.path.getsize(path)
-    start = max(0, size - max_bytes)
-    data = _read(path, start, size)
-    if start > 0:
-        data = data[data.find(b"\n") + 1:]
-    return parse_lines(data.decode("utf-8", "replace")), size
+    events, _, size = read_window(path, None, max_bytes)
+    return events, size
 
 
 def read_from(path, offset: int) -> tuple[list[dict], int]:
