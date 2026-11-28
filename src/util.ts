@@ -1,7 +1,7 @@
 import type { Agent, Control, Status } from './types';
 
 /** Offline and idle agents may be deleted; an idle one is a live terminal that gets closed first. */
-export const canDelete = (a: Agent) => (a.status === 'offline' || a.status === 'idle') && a.control !== 'readonly' && !a.managedRun;
+export const canDelete = (a: Agent) => (a.status === 'offline' || a.status === 'idle') && a.control !== 'readonly' && !a.managedRun && !a.vedha;
 
 export const LABEL: Record<Status, string> = { working: 'Working', idle: 'Idle', waiting: 'Waiting for Input', offline: 'Offline' };
 export const MODE: Record<Control, string> = {

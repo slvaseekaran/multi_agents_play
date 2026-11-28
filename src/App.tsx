@@ -8,9 +8,12 @@ import { ModalHost, type Modal } from './components/Dialogs';
 import { Startup } from './components/Startup';
 import { UsagePanel } from './components/UsagePanel';
 import { Together } from './components/TogetherPane';
+import { Recorder } from './components/RecorderPane';
+import { Vedha } from './components/Vedha';
+import { Handoff } from './components/Handoff';
 import type { Agent, Team, TeamMember } from './types';
 
-type View = { kind: 'none' } | { kind: 'chat'; id: string } | { kind: 'together' };
+type View = { kind: 'none' } | { kind: 'chat'; id: string } | { kind: 'together' } | { kind: 'record' };
 
 function Dashboard() {
   const { agents, usage, conn, teams, subscribe } = useDashboard();
@@ -18,6 +21,9 @@ function Dashboard() {
   const [modal, setModal] = useState<Modal | null>(null);
   const [showOffline, setShowOffline] = useState(true);
   const [showUsage, setShowUsage] = useState(false);
+  const [vedhaOn, setVedhaOn] = useState(() => { try { return localStorage.getItem('vedha') === '1'; } catch { return false; } });
+  const setVedha = useCallback((v: boolean) => { setVedhaOn(v); try { localStorage.setItem('vedha', v ? '1' : '0'); } catch { /* storage unavailable */ } }, []);
+  const vedhaOff = useCallback(() => setVedha(false), [setVedha]);
 
   // --- background photo (set from the UI, served by the backend)
   const setPhoto = useCallback((file: string | null) => {
@@ -83,12 +89,13 @@ function Dashboard() {
 
   const selected = view.kind === 'chat' ? view.id : null;
   const current = agents.find((a) => a.id === selected);
-  const shown = agents.filter((a) => showOffline || a.status !== 'offline');
+  const shown = agents.filter((a) => a.vedha || showOffline || a.status !== 'offline').sort((x, y) => Number(!!y.vedha) - Number(!!x.vedha));
   const wide = view.kind === 'none' || (view.kind === 'chat' && !current);
 
   return (
     <div className="app">
-      <Header agents={agents} usage={usage} conn={conn} togetherOpen={view.kind === 'together'}
+      <Header agents={agents} usage={usage} conn={conn} togetherOpen={view.kind === 'together'} recordOpen={view.kind === 'record'} homeOpen={view.kind === 'none'}
+        onHome={closeView} vedhaOn={vedhaOn} onVedha={() => setVedha(!vedhaOn)} onRecord={() => setView(view.kind === 'record' ? { kind: 'none' } : { kind: 'record' })}
         onUsage={() => setShowUsage(true)} showOffline={showOffline} setShowOffline={setShowOffline} onNew={newAgent} onBackground={setPhoto}
         onTogether={() => setView(view.kind === 'together' ? { kind: 'none' } : { kind: 'together' })} />
       <main>
@@ -99,12 +106,15 @@ function Dashboard() {
             onRename={() => rename(current)} onDelete={() => remove(current)}
             onFork={(to) => setView({ kind: 'chat', id: to })} confirmFork={confirmFork} />
         )}
+        {view.kind === 'record' && <Recorder agents={agents} onClose={closeView} onOpenAgent={(id) => setView({ kind: 'chat', id })} />}
         {view.kind === 'together' && (
           <Together agents={agents} teams={teams} subscribe={subscribe} onClose={closeView}
             onOpenAgent={(id) => setView({ kind: 'chat', id })} onEditTeam={editTeam} onDeleteTeam={deleteTeam} />
         )}
       </main>
       <footer className="keys"><b>click</b> select · <b>enter</b> send · <b>shift+enter</b> newline · <b>esc</b> close · <b>F11</b> full screen</footer>
+      <Vedha agents={agents} enabled={vedhaOn} paused={view.kind === 'record'} onOff={vedhaOff} onOpenAgent={(id) => setView({ kind: 'chat', id })} />
+      <Handoff agents={agents} />
       {showUsage && <UsagePanel usage={usage} onClose={() => setShowUsage(false)} />}
       <ModalHost modal={modal} onClose={closeModal}
         onRename={(a, name) => { void api(`/api/agents/${a.id}/rename`, { name }); }} />

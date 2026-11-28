@@ -15,10 +15,11 @@ import time
 from dataclasses import dataclass, field
 
 from . import discovery, usage
+from . import persona, state
 from .config import CLAUDE_BIN, PERMISSION_MODE
 
 TMUX_KEYS = {"Enter", "Escape", "Up", "Down", "Left", "Right", "Tab", "BTab", "BSpace", "Home", "End", "PageUp", "PageDown",
-             "C-c", "C-d", "C-o", "C-r", "y", "n", *"123456789"}
+             "C-c", "C-d", "C-o", "C-r", "C-x", "C-s", "y", "n", *"123456789"}
 SESSION_PREFIX = "dash-"
 
 
@@ -99,6 +100,8 @@ def start_tmux(session_id: str, cwd: str | None, create: bool = False) -> str:
     if subprocess.run(["tmux", "has-session", "-t", f"={name}"], capture_output=True).returncode == 0:
         return name
     cmd = f"{shlex.quote(CLAUDE_BIN)} {'--session-id' if create else '--resume'} {shlex.quote(session_id)} --permission-mode {shlex.quote(PERMISSION_MODE)}"
+    if (state.get().get("vedha") or {}).get("sid") == session_id:
+        cmd += " " + " ".join(shlex.quote(x) for x in persona.extra_args())
     args = ["tmux", "new-session", "-d", "-s", name, "-x", "200", "-y", "50"]
     if cwd and os.path.isdir(cwd):
         args += ["-c", cwd]

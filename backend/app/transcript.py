@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 HIDDEN_USER = re.compile(r"^<(local-command|command-name|command-message|command-args|system-reminder|agent-message|task-notification)")
+PASTED = re.compile(r"</?pasted_content\b[^>]*>\n?")  # wrapper the CLI puts around pasted text
 PEER_IN = re.compile(r"<cross-session-message([^>]*)>\n?([\s\S]*?)\n?</cross-session-message>")
 ARTIFACT_URL = re.compile(r"https://claude\.ai/(?:code/)?artifact/[A-Za-z0-9-]+")
 # Bookkeeping records (api-request blobs, titles, ...) lead with their type; chat records don't.
@@ -63,6 +64,10 @@ def parse_record(rec: dict) -> list[dict]:
                 name = re.search(r'from-name="([^"]*)"', peer.group(1))
                 push(role="peer", dir="in", peer=name.group(1) if name else "unknown", text=peer.group(2))
             else:
+                if rtype == "user":
+                    text = PASTED.sub("", text).strip()
+                    if not text:
+                        continue
                 push(role=rtype, text=text)
         elif t == "tool_use":
             inp = b.get("input") or {}

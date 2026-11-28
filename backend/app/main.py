@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import control, discovery, state, transcript, usage
+from . import control, discovery, navigate, persona, recorder, state, transcript, usage
 from .config import CONTEXT_WINDOW, ALLOWED_HOSTS, ALLOWED_ORIGINS, DATA_DIR, PEER_WINDOW_S, PERMISSION_MODE, UI_DIST
 
 import time
@@ -65,6 +65,10 @@ def _resolve(name: str) -> str:
     return name
 
 
+def vedha_sid() -> str | None:
+    return (state.get().get("vedha") or {}).get("sid")
+
+
 def view(a: dict) -> dict:
     running = control.is_running(a["id"])
     launching = a["id"] in control.starting
@@ -73,7 +77,7 @@ def view(a: dict) -> dict:
     perms = control.permissions_for(a["id"])
     status = "waiting" if perms else ("working" if (running or launching) else a["status"])
     # A dashboard-run turn plus a live terminal process on the SAME session means two writers on one history.
-    out.update(status=status, managedRun=running, peers=peers, permissions=perms, conflict=bool((running and a.get("pid")) or a.get("duplicates")))
+    out.update(vedha=a["id"] == vedha_sid(), status=status, managedRun=running, peers=peers, permissions=perms, conflict=bool((running and a.get("pid")) or a.get("duplicates")))
     if perms:
         out["waitingFor"] = f"permission: {perms[0]['tool']}"
     return out
@@ -124,6 +128,8 @@ async def tick() -> None:
                 names = state.get()["names"]
                 if old in names and a["id"] not in names:
                     names[a["id"]] = names[old]
+                if (state.get().get("vedha") or {}).get("sid") == old:
+                    state.get()["vedha"]["sid"] = a["id"]  # /clear in Vedha's terminal: still the same assistant
                 sup = state.get().setdefault("superseded", [])
                 if new_id and old not in sup:
                     names.pop(old, None)
@@ -153,9 +159,32 @@ async def tick_loop() -> None:
         await asyncio.sleep(1)
 
 
+def ensure_vedha_entry() -> None:
+    """There is always exactly one Vedha agent."""
+    st = state.get()
+    if (st.get("vedha") or {}).get("sid"):
+        return
+    sid = str(uuid.uuid4())
+    st["vedha"] = {"sid": sid}
+    st["created"][sid] = {"name": "Vedha", "cwd": str(UI_DIST.parent), "createdAt": int(time.time() * 1000)}
+    st["names"][sid] = "Vedha"
+    state.save()
+
+
+async def vedha_boot() -> None:
+    """Start Vedha's own Claude session in the background so it is online whenever the app is."""
+    await asyncio.sleep(3)
+    try:
+        await vedha_ready()
+    except Exception:
+        pass
+
+
 @asynccontextmanager
 async def lifespan(_app):
-    tasks = [asyncio.create_task(tick_loop()), asyncio.create_task(usage.run(lambda u: emit("usage", usage=u)))]
+    ensure_vedha_entry()
+    tasks = [asyncio.create_task(tick_loop()), asyncio.create_task(usage.run(lambda u: emit("usage", usage=u))),
+             asyncio.create_task(vedha_boot()), asyncio.create_task(vedha_watch())]
     yield
     for t in tasks:
         t.cancel()
@@ -522,6 +551,8 @@ async def delete(sid: str):
     a = _agent(sid)
     if not a:
         return err("Unknown agent", 404)
+    if sid == vedha_sid():
+        return err("Vedha is the built-in assistant and cannot be deleted", 409)
     if a["status"] not in ("offline", "idle") or control.is_running(sid) or sid in control.starting:
         return err(f"Agent is {a['status']}; wait until it is idle or offline", 409)
     if a["control"] == "readonly":
@@ -667,6 +698,347 @@ async def bg(name: str):
     if not BG_RE.match(name) or not (BG_DIR / name).is_file():
         return JSONResponse({"error": "not found"}, status_code=404)
     return FileResponse(BG_DIR / name, headers={"Cache-Control": "no-cache"})
+
+
+
+
+# --- transcript recorder -------------------------------------------------------------
+@app.get("/api/transcripts")
+async def tr_list():
+    return {"items": recorder.listing(), "model": recorder.model_state, "modelName": recorder.MODEL_NAME}
+
+
+@app.post("/api/transcripts")
+async def tr_create():
+    return recorder.view(recorder.create())
+
+
+@app.get("/api/transcripts/{tid}")
+async def tr_get(tid: str):
+    t = recorder.load(tid)
+    return {**recorder.view(t), "model": recorder.model_state} if t else err("Unknown transcript", 404)
+
+
+@app.post("/api/transcripts/{tid}/chunk")
+async def tr_chunk(tid: str, request: Request, seq: int = 0):
+    buf = b""
+    async for c in request.stream():
+        buf += c
+        if len(buf) > 25_000_000:
+            return err("Audio too large", 413)
+    if not buf or seq < 0 or seq > 100000 or not await recorder.add_chunk(tid, seq, buf):
+        return err("Bad chunk")
+    return {"ok": True}
+
+
+@app.post("/api/transcripts/{tid}/partial")
+async def tr_partial(tid: str, request: Request, seq: int = 0):
+    buf = b""
+    async for c in request.stream():
+        buf += c
+        if len(buf) > 25_000_000:
+            return err("Audio too large", 413)
+    if not buf or seq < 0 or seq > 100000 or not await recorder.add_partial(tid, seq, buf):
+        return err("Bad chunk")
+    return {"ok": True}
+
+
+class TrUpdate(BaseModel):
+    text: str | None = None
+    title: str | None = None
+    finish: bool = False
+
+
+@app.post("/api/transcripts/{tid}/update")
+async def tr_update(tid: str, body: TrUpdate):
+    t = recorder.load(tid)
+    if not t:
+        return err("Unknown transcript", 404)
+    if body.text is not None:
+        t["override"], t["edited"] = body.text[:200000], True
+    if body.title is not None:
+        t["title"] = body.title.strip()[:100] or t["title"]
+    if body.finish:
+        t["status"] = "done"
+    recorder.save(t)
+    return recorder.view(t)
+
+
+@app.post("/api/transcripts/{tid}/delete")
+async def tr_delete(tid: str):
+    if not recorder.load(tid):
+        return err("Unknown transcript", 404)
+    recorder.path(tid).unlink(missing_ok=True)
+    return {"ok": True}
+
+
+class TrRoute(BaseModel):
+    text: str
+
+
+@app.post("/api/transcripts/{tid}/route")
+async def tr_route(tid: str, body: TrRoute):
+    if not recorder.load(tid) or not body.text.strip():
+        return err("Nothing to route")
+    try:
+        return await recorder.propose(body.text, agents)
+    except Exception as e:
+        return err(str(e), 500)
+
+
+# --- Vedha voice assistant -----------------------------------------------------------
+@app.post("/api/vedha/listen")
+async def vedha_listen(request: Request):
+    """One spoken phrase (16 kHz WAV) -> text. The audio is deleted right after transcription."""
+    buf = b""
+    async for c in request.stream():
+        buf += c
+        if len(buf) > 10_000_000:
+            return err("Audio too large", 413)
+    if len(buf) < 1000:
+        return err("Empty audio")
+    try:
+        text = await recorder.vedha_listen(buf, [x["name"] for x in agents])
+        return {"text": text, "wake": navigate.wake(text, agents, vedha_sid())}
+    except Exception as e:
+        return err(str(e)[:200], 500)
+
+
+_last_snapshot = ""
+_nav_pending: dict | None = None
+DISPATCH = re.compile(r"<dispatch\b([^>]*)>([\s\S]*?)</dispatch>", re.I)
+END_TAG = re.compile(r"<end\s*/?>", re.I)
+
+
+async def vedha_ready() -> dict:
+    """Vedha's session running as a real CLI in tmux and idle; starts it if needed. Returns its agent entry."""
+    sid = vedha_sid()
+    for _ in range(240):
+        a = _agent(sid)
+        if not a:
+            await tick()
+            a = _agent(sid)
+        if not a:
+            raise RuntimeError("Vedha's agent is missing")
+        if a["control"] == "tmux" and a["status"] == "idle":
+            return a
+        if a["control"] == "tmux" or sid in control.launching or sid in control.starting:
+            await asyncio.sleep(0.5)  # starting, or finishing a turn
+            continue
+        msg = await control.launch(a, None, create=bool(a.get("isNew")))
+        if msg:
+            raise RuntimeError(msg)
+        await tick()
+    raise RuntimeError("Vedha did not become ready")
+
+
+async def voice_deliver(sid: str, message: str) -> str:
+    """Send a spoken message to an agent exactly as typing it in its chat would, and say what actually happened."""
+    a = _agent(sid)
+    if not a:
+        return "That agent no longer exists, so I did not send anything."
+    name = navigate._say(a["name"])
+    if a["control"] in ("readonly", "fork"):
+        return f"I did not send it: {name} cannot take messages from here."
+    path = a.get("file") or discovery.transcript_path(sid)
+    offset = os.path.getsize(path) if path and os.path.exists(path) else 0
+    busy = a["status"] in ("working", "waiting")
+    r = await send(sid, SendBody(text=message))
+    if isinstance(r, JSONResponse):
+        try:
+            why = json.loads(r.body).get("error", "unknown error")
+        except ValueError:
+            why = "unknown error"
+        return f"I could not deliver it to {name}: {why}."
+    via = r.get("via")
+    if via == "tmux-start":
+        return f"{name} was offline, so I am starting it. It will receive your message as soon as it is ready."
+    if via == "queued":
+        return f"{name} is still starting. Your message is queued and will go in order."
+    if busy:
+        return f"Sent to {name}. It is busy, so the message waits in its queue until the current work finishes."
+    needle = message.strip()[:60]
+    for _ in range(20):  # up to ~8 s: look for the message in the agent's own transcript
+        await asyncio.sleep(0.4)
+        path = path or discovery.transcript_path(sid)
+        if path and os.path.exists(path):
+            evs, offset = await asyncio.to_thread(transcript.read_from, path, offset)
+            if any(e["role"] == "user" and needle in (e.get("text") or "") for e in evs):
+                return f"Delivered to {name}."
+    return f"Sent to {name}, but I have not seen it appear in its chat yet."
+
+
+def _plan_from(m: re.Match) -> dict:
+    """A <dispatch ...>brief</dispatch> tag -> the brief shown for confirmation."""
+    sid = vedha_sid()
+    attrs = dict(re.findall(r'(\w+)="([^"]*)"', m.group(1)))
+    ids = {x["id"] for x in agents if x["id"] != sid and x.get("control") != "readonly"}
+    target = attrs.get("agent") if attrs.get("agent") in ids else "new"
+    cwd = attrs.get("cwd", "")
+    if target == "new" and not os.path.isdir(cwd):
+        cwd = next((x["cwd"] for x in agents if x.get("cwd") and os.path.isdir(x["cwd"])), "")
+    return {"target": target, "newName": attrs.get("name", "")[:60], "newCwd": cwd, "reason": "", "message": m.group(2).strip()[:20000]}
+
+
+# Briefs Vedha wrote outside a voice turn (typed or pasted into its chat card): nothing parses those, so they are
+# picked up here and offered for confirmation just like a spoken one.
+_say_busy = 0
+_typed: list[dict] = []
+_watch: dict = {"path": None, "offset": 0}
+
+
+def _vedha_path() -> str | None:
+    a = _agent(vedha_sid())
+    return (a.get("file") if a else None) or (discovery.transcript_path(vedha_sid()) if vedha_sid() else None)
+
+
+async def vedha_watch() -> None:
+    while True:
+        await asyncio.sleep(2)
+        try:
+            path = _vedha_path()
+            if not path or not os.path.exists(path):
+                continue
+            if _say_busy:
+                _watch["path"] = None  # a voice turn is reading this file: re-sync afterwards
+                continue
+            if _watch["path"] != path:
+                _watch.update(path=path, offset=os.path.getsize(path))  # never replay history
+                continue
+            evs, _watch["offset"] = await asyncio.to_thread(transcript.read_from, path, _watch["offset"])
+            for e in evs:
+                if e["role"] != "assistant":
+                    continue
+                for m in DISPATCH.finditer(e.get("text") or ""):
+                    _typed.append({"id": uuid.uuid4().hex[:12], "plan": _plan_from(m)})
+            del _typed[:-5]
+        except Exception:
+            pass
+
+
+@app.get("/api/vedha/pending")
+async def vedha_pending():
+    return {"plans": _typed}
+
+
+class DismissBody(BaseModel):
+    id: str
+
+
+@app.post("/api/vedha/pending/dismiss")
+async def vedha_dismiss(body: DismissBody):
+    _typed[:] = [p for p in _typed if p["id"] != body.id]
+    return {"ok": True}
+
+
+
+class SayBody(BaseModel):
+    text: str = ""
+    force: bool = False
+    agent: str = ""  # talking to this agent directly ("hey <agent>")
+
+
+_talk_raw: dict[str, list[str]] = {}
+
+
+async def talk_to_agent(a: dict, text: str) -> dict:
+    """"hey <agent>": that agent's voice. Formalise what was said, read it back, deliver after confirmation."""
+    global _nav_pending
+    name = navigate._say(a["name"])
+    if a.get("control") in ("readonly", "fork"):
+        return {"say": f"I can't take messages for {name}: it is not a live session. Open it in the dashboard first.", "end": False}
+    if _nav_pending and _nav_pending.get("id") == a["id"]:
+        nav, _nav_pending = navigate.handle(text, agents, _nav_pending, vedha_sid())
+        if nav:
+            _talk_raw.pop(a["id"], None)
+            if nav.get("send"):
+                return {"say": await voice_deliver(nav["send"]["id"], nav["send"]["message"]), "end": False}
+            return nav
+    raw = _talk_raw.setdefault(a["id"], [])
+    raw.append(text)
+    try:
+        brief = await recorder.formalize(a, "\n".join(raw))
+    except Exception as e:
+        raw.pop()
+        print(f"[voice] could not prepare a brief: {e!r}", flush=True)
+        return {"say": "Sorry, I could not prepare that. Please say it again.", "end": False}
+    note = " It is offline, so sending will start it." if a["status"] == "offline" else ""
+    _nav_pending = {"kind": "confirm", "id": a["id"], "message": brief, "t": time.time()}
+    return {"say": f"To {name}: {brief.rstrip(' .')}. Shall I send it?{note}", "end": False, "confirm": {"agent": a["name"], "message": brief}}
+
+
+@app.post("/api/vedha/say")
+async def vedha_say(body: SayBody):
+    global _say_busy
+    _say_busy += 1
+    try:
+        if body.agent and not body.force:
+            a = _agent(body.agent)
+            text = body.text.strip()
+            if not a:
+                return {"say": "That agent no longer exists.", "end": True}
+            if not text or len(text) > 8000:
+                return err("Nothing to say")
+            return await talk_to_agent(a, text)
+        return await _vedha_turn(body)
+    finally:
+        _say_busy -= 1
+
+
+async def _vedha_turn(body: SayBody):
+    """One spoken turn: type it into Vedha's real session, wait for its answer, return what to say (and any brief to dispatch)."""
+    global _last_snapshot, _nav_pending
+    text = body.text.strip()
+    if body.force:
+        text = "Please consolidate our whole conversation so far into one brief and dispatch it to the right agent."
+    if not text or len(text) > 8000:
+        return err("Nothing to say")
+    if not body.force:  # "take me to <agent>": answered here, instantly, from the live agent list
+        nav, _nav_pending = navigate.handle(text, agents, _nav_pending, vedha_sid())
+        if nav and nav.get("send"):
+            return {"say": await voice_deliver(nav["send"]["id"], nav["send"]["message"]), "end": False}
+        if nav:
+            return nav
+    sid = vedha_sid()
+    try:
+        a = await vedha_ready()
+    except Exception as e:
+        return err(str(e)[:300], 503)
+    snap = json.dumps(recorder._slim([x for x in agents if x["id"] != sid]))
+    prefix = f"[agents: {snap}] " if snap != _last_snapshot else ""
+    _last_snapshot = snap
+    path = a.get("file") or discovery.transcript_path(sid)
+    offset = os.path.getsize(path) if path and os.path.exists(path) else 0
+    try:
+        await asyncio.to_thread(control.send_tmux, a["tmuxPane"], prefix + text, [])
+    except Exception as e:
+        return err(str(e)[:300], 500)
+    replies: list[str] = []
+    stable, deadline = 0, time.time() + 150
+    while time.time() < deadline:
+        await asyncio.sleep(0.4)
+        path = path or discovery.transcript_path(sid)
+        if path and os.path.exists(path):
+            evs, offset = await asyncio.to_thread(transcript.read_from, path, offset)
+            got = [e["text"] for e in evs if e["role"] == "assistant" and e.get("text")]
+            if got:
+                replies += got
+                stable = 0
+        cur = _agent(sid)
+        if replies and cur and cur["status"] == "idle":
+            stable += 1
+            if stable >= 3:
+                break
+    if not replies:
+        return err("Vedha did not answer in time", 504)
+    raw = "\n".join(replies)
+    out: dict = {"end": bool(END_TAG.search(raw))}
+    m = DISPATCH.search(raw)
+    if m:
+        out["plan"] = _plan_from(m)
+    say = re.sub(r"\s+", " ", END_TAG.sub("", DISPATCH.sub("", raw))).strip()
+    out["say"] = say or ("Understood." if m else "")
+    return out
 
 
 # Optional: also serve the built UI so the dashboard works in a plain browser (http://localhost:PORT).

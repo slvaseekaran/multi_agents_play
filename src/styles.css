@@ -244,3 +244,40 @@ button.usage{display:flex;gap:18px;align-items:center;background:transparent;bor
 .thumb button{position:absolute;top:0;right:0;padding:0 5px;border-radius:0 0 0 6px;border:0;background:rgba(0,0,0,.75);color:#fff;line-height:1.3}
 
 .dupe{font-size:12px;color:var(--amber)}
+
+/* transcript recorder */
+.chat.rec{flex-direction:column}
+.rec-body{flex:1;min-height:0;display:flex;gap:14px;padding:10px 14px 14px}
+.rec-list{width:260px;flex:none;display:flex;flex-direction:column;gap:8px;overflow-y:auto}
+.rec-item{border:1px solid var(--line,rgba(0,255,65,.25));background:rgba(0,0,0,.35);padding:8px;display:flex;flex-direction:column;gap:3px;cursor:pointer;border-radius:6px}
+.rec-item.sel{border-color:var(--g)}
+.rec-item .meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rec-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;overflow-y:auto}
+.rec-text{width:100%;min-height:200px;flex:1;resize:vertical;background:rgba(0,0,0,.45);color:inherit;font:inherit;border:1px solid rgba(0,255,65,.3);padding:8px;border-radius:6px}
+.rec-actions{display:flex;gap:8px;justify-content:flex-end}
+.rec-confirm{border:1px solid var(--g);background:rgba(0,0,0,.6);padding:12px;border-radius:8px;display:flex;flex-direction:column;gap:8px}
+.rec-confirm label{display:flex;flex-direction:column;gap:3px;font-size:12px}
+.rec-confirm .rec-text{min-height:120px}
+.rec-dot{color:#ff4d4d;animation:recblink 1s infinite}
+@keyframes recblink{50%{opacity:.3}}
+header .brand,header .dim{white-space:nowrap}
+.rec-confirm select,.rec-confirm input{background:rgba(0,0,0,.6);color:inherit;font:inherit;border:1px solid rgba(0,255,65,.3);padding:5px 8px;border-radius:6px}
+.rec-confirm option{background:#05100a;color:#cfe}
+
+/* Vedha voice assistant */
+.vedha{position:fixed;right:18px;bottom:44px;z-index:40;display:flex;gap:10px;align-items:center;padding:8px 14px;border:1px solid rgba(0,255,65,.35);border-radius:999px;background:rgba(2,12,6,.82);backdrop-filter:blur(8px);max-width:420px}
+.vedha.awake,.vedha.confirm{border-color:var(--g);box-shadow:0 0 14px rgba(0,255,65,.4)}
+.vedha.paused{opacity:.5}
+.vedha-orb{width:14px;height:14px;border-radius:50%;background:var(--g);flex:none;transition:transform .08s;box-shadow:0 0 10px var(--g)}
+.vedha.idle .vedha-orb{background:#2a6b3a;box-shadow:none}
+.vedha.thinking .vedha-orb,.vedha.sending .vedha-orb{animation:recblink .6s infinite}
+.vedha-heard{max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vedha-modal{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:20px}
+.vedha-modal .rec-confirm{width:min(640px,100%);max-height:90vh;overflow-y:auto}
+.vedha{border-radius:16px;align-items:flex-start;max-width:460px}
+.vedha-body{min-width:0}
+.vedha-said{color:#eafff0;font-size:13px;margin-top:3px;white-space:normal}
+.vedha-heard{white-space:normal;max-width:380px}
+.vedha-btns{display:flex;gap:6px;margin-top:6px}
+.vedha.speaking .vedha-orb{animation:recblink .5s infinite}
+.vedha.convo .vedha-orb{background:var(--g)}

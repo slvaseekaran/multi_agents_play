@@ -28,6 +28,8 @@ export interface Agent {
   last: string;
   lastActivity: number | null;
   managedRun: boolean;
+  /** The built-in voice assistant: always present, cannot be deleted. */
+  vedha?: boolean;
   peers: string[];
   permissions?: Permission[];
   conflict?: boolean;

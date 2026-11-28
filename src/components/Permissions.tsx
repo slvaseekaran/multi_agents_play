@@ -70,7 +70,7 @@ function QuestionCard({ agent, p, questions }: { agent: Agent; p: Permission; qu
 /** Press the same keys you would in the real terminal. `always` = the Terminal tab; otherwise only while waiting. */
 export function TerminalKeys({ agent, always = false }: { agent: Agent; always?: boolean }) {
   if (agent.control !== 'tmux' || (!always && agent.status !== 'waiting')) return null;
-  const press = (k: string) => void api(`/api/agents/${agent.id}/keys`, { keys: [k] });
+  const press = (k: string | string[]) => void api(`/api/agents/${agent.id}/keys`, { keys: Array.isArray(k) ? k : [k] });
   const keys: [string, string, boolean][] = [['Enter', 'enter', true], ['Escape', 'esc', false], ['Up', '↑', false], ['Down', '↓', false],
     ['Left', '←', false], ['Right', '→', false], ['Tab', 'tab', false], ['BTab', 'shift+tab', false], ['C-c', 'ctrl+c', false],
     ['1', '1', false], ['2', '2', false], ['3', '3', false]];
@@ -79,6 +79,7 @@ export function TerminalKeys({ agent, always = false }: { agent: Agent; always?:
       {!always && <div className="perm-title">terminal is waiting for input{agent.waitingFor ? ` · ${agent.waitingFor}` : ''}</div>}
       <div className="row wrap">
         {keys.map(([k, label, primary]) => <button key={k} className={primary ? '' : 'ghost'} onClick={() => press(k)}>{label}</button>)}
+        {always && <button className="ghost" title="The CLI shows “Queued · ctrl+x ctrl+s to send now”: press that" onClick={() => press(['C-x', 'C-s'])}>send queued now</button>}
       </div>
       {!always && <div className="meta">Or type a reply below and press enter.</div>}
     </div>

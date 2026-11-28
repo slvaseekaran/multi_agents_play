@@ -20,7 +20,7 @@ function Meter({ label, w }: { label: string; w?: UsageWindow }) {
 }
 
 interface Props {
-  agents: Agent[]; usage: Usage | null; conn: Conn; togetherOpen: boolean;
+  agents: Agent[]; usage: Usage | null; conn: Conn; togetherOpen: boolean; recordOpen: boolean; homeOpen: boolean; onHome: () => void; vedhaOn: boolean; onVedha: () => void; onRecord: () => void;
   showOffline: boolean; setShowOffline: (v: boolean) => void;
   onNew: () => void; onTogether: () => void; onUsage: () => void; onBackground: (file: string | null) => void;
 }
@@ -31,7 +31,8 @@ export function Header(p: Props) {
   const live = p.agents.filter((a) => a.status !== 'offline').length;
   return (
     <header>
-      <span className="brand">&gt;_ agents</span>
+      <button className={p.homeOpen ? 'on' : 'ghost'} title="Home (all agents)" aria-label="Home" onClick={p.onHome}>⌂</button>
+      <span className="brand" role="button" style={{ cursor: 'pointer' }} onClick={p.onHome}>&gt;_ agents</span>
       <span className="dim">{live} live / {p.agents.length} total</span>
       <span className="spacer" />
       <button className="usage" onClick={p.onUsage} title={`Plan usage, updated ${ago(p.usage?.updatedAt) || 'never'}. Click for details and tokens per agent.`}>
@@ -44,6 +45,8 @@ export function Header(p: Props) {
         onClick={async () => { setBusy(true); try { await api('/api/usage/refresh', {}); } finally { setBusy(false); } }}>↻</button>
       <span className="sep" />
       <button onClick={p.onNew}>+ new</button>
+      <button className={p.vedhaOn ? 'on' : 'ghost'} title="Voice assistant: say “Vedha, tell <agent> to …”" onClick={p.onVedha}>◉ vedha</button>
+      <button className={p.recordOpen ? 'on' : 'ghost'} title="Record a discussion and send it to an agent" onClick={p.onRecord}>● record</button>
       <button className={p.togetherOpen ? 'on' : 'ghost'} onClick={p.onTogether}>together</button>
       <button className="ghost" title="Set background photo" onClick={() => file.current?.click()}>bg</button>
       <button className="ghost" title="Full screen (F11)" onClick={() => void toggleFullscreen()}>⛶</button>

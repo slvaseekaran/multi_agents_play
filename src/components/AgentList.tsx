@@ -15,7 +15,7 @@ export function AgentList({ agents, selected, wide, onSelect, onRename, onDelete
       {agents.map((a) => (
         <div key={a.id} className={`card ${a.status}${a.id === selected ? ' sel' : ''}`} onClick={() => onSelect(a.id)}>
           <div className="card-top">
-            <div className="name">{a.name}
+            <div className="name">{a.name}{a.vedha && <span className="model" title="Your built-in voice assistant: it talks to you and hands work to the other agents">assistant</span>}
               <button className="ghost sm" onClick={(e) => { e.stopPropagation(); onRename(a); }}>edit</button>
             </div>
             <span className={`status ${a.status}`}>{LABEL[a.status]}</span>
